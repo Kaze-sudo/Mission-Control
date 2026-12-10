@@ -669,13 +669,24 @@ export function retryAgentOSRun(input: {
   `).get(taskId, workspaceId) as { id: string; status: string } | undefined
   const delegationStatus = latestDelegation?.status ?? null
 
-  const retryable = task.status === 'failed'
+  // In-flight guard: a task that is running, queued or in review already has
+  // live work (including a retry scheduled moments ago). A stale failed
+  // delegation row must not let a second retry start a duplicate attempt.
+  const IN_FLIGHT_TASK_STATUSES = new Set([
+    'inbox', 'assigned', 'in_progress', 'review', 'quality_review', 'awaiting_owner',
+  ])
+  const inFlight = IN_FLIGHT_TASK_STATUSES.has(task.status)
+  const retryable = !inFlight && (
+    task.status === 'failed'
     || delegationStatus === 'failed'
     || delegationStatus === 'cancelled'
+  )
   if (!retryable) {
     return {
       ok: false,
-      reason: `Run is not in a terminal failed state (task ${task.status}${delegationStatus ? `, delegation ${delegationStatus}` : ''})`,
+      reason: inFlight
+        ? `Run is not in a terminal failed state (task ${task.status}) — an attempt or retry is still in flight`
+        : `Run is not in a terminal failed state (task ${task.status}${delegationStatus ? `, delegation ${delegationStatus}` : ''})`,
     }
   }
 

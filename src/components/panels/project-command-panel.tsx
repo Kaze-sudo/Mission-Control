@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { ObjectivePlanner } from './objective-planner'
 import { apiFetch } from '@/lib/api-client'
-import { parseObjectiveQueryParam, parseProjectQueryParam, resolveProjectSelection } from '@/lib/project-link'
+import { parseObjectiveQueryParam, parseProjectQueryParam, resolveProjectSelection, runsHref } from '@/lib/project-link'
 
 interface Project { id: number; name: string; slug: string }
 interface CommandRecord {
@@ -387,6 +388,14 @@ export function ProjectCommandPanel() {
           </select>
         </label>
       </div>
+      {projectId!==null&&(
+        <nav className="flex flex-wrap items-center gap-2 text-xs" aria-label="Related evidence">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Evidence</span>
+          <a href={runsHref(projectId, parseObjectiveQueryParam(searchParams.get('objective')))}><Button size="sm" variant="outline">Related runs</Button></a>
+          <Link href="/reviews"><Button size="sm" variant="outline">Review queue</Button></Link>
+          <span className="text-[10px] text-muted-foreground">Filtered to this project so a mission can be traced back to its execution.</span>
+        </nav>
+      )}
       {projectUrlNotice&&<div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">{projectUrlNotice}</div>}
       {error&&<div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
       {loading&&<div className="text-sm text-muted-foreground">Loading command picture…</div>}

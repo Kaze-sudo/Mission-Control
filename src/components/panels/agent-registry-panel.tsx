@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ApiError, apiFetch } from '@/lib/api-client'
 import { useNavigateToPanel, useNavigateToProjectCommand } from '@/lib/navigation'
@@ -151,6 +151,29 @@ export function AgentRegistryPanel() {
   const [dispatchableOnly, setDispatchableOnly] = useState(false)
   const [cancelBusy, setCancelBusy] = useState<string | null>(null)
   const [runNotice, setRunNotice] = useState<string | null>(null)
+  const [linkedAgent, setLinkedAgent] = useState<string | null>(null)
+
+  // Deep link from a run/review identity (?agent=<name>) seeds the search so
+  // the operator lands on that specialist, not on the whole inventory.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const agent = new URLSearchParams(window.location.search).get('agent')
+    if (agent) {
+      setSearch(agent)
+      setLinkedAgent(agent)
+    }
+  }, [])
+
+  // Expand the matching specialist once the registry snapshot arrives.
+  useEffect(() => {
+    if (!linkedAgent || !registry) return
+    const wanted = linkedAgent.toLowerCase()
+    const match = registry.ecosystems
+      .flatMap(ecosystem => ecosystem.agents)
+      .find(agent => agent.name.toLowerCase() === wanted || (agent.routingAgentName || '').toLowerCase() === wanted)
+    if (!match) return
+    setExpanded(prev => (prev.has(match.externalAgentId) ? prev : new Set(prev).add(match.externalAgentId)))
+  }, [linkedAgent, registry])
 
   const refresh = useCallback(async () => {
     try {

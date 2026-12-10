@@ -6,6 +6,7 @@ import { apiFetch } from '@/lib/api-client'
 import { useNavigateToPanel, useNavigateToProjectCommand } from '@/lib/navigation'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { useRunEventPulse } from '@/lib/use-run-events'
+import { holdCodeFromErrorMessage, holdMeta } from '@/lib/agentos-hold-codes'
 
 /**
  * AgentOS System Status — the command-layer readout on the Overview page.
@@ -311,6 +312,11 @@ export function AgentOSOverviewPanel() {
                   {status.attention.slice(0, 5).map(item => {
                     const toneClass = item.level === 'error' ? 'border-rose-500/30 bg-rose-500/5 text-rose-300' : 'border-amber-500/30 bg-amber-500/5 text-amber-200'
                     const canLink = item.projectId !== null && item.projectId !== undefined
+                    // Delegation attention items carry the executor error. Use the
+                    // shared hold vocabulary so Overview speaks the same language
+                    // as the Runs feed instead of a second set of explanations.
+                    const holdCode = item.kind === 'delegation' ? holdCodeFromErrorMessage(item.detail) : null
+                    const hold = holdCode ? holdMeta(holdCode) : null
                     const inner = (
                       <>
                         <div className="flex items-start justify-between gap-2">
@@ -318,6 +324,12 @@ export function AgentOSOverviewPanel() {
                           <span className="shrink-0 text-[9px] uppercase text-muted-foreground/60">{formatTime(item.at)}</span>
                         </div>
                         {item.detail && <div className="mt-0.5 text-[11px] text-foreground/70 break-words">{item.detail}</div>}
+                        {hold && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${hold.chip}`}>{hold.label}</span>
+                            <span className="text-[10px] text-muted-foreground">{hold.explanation}</span>
+                          </div>
+                        )}
                         {item.projectName && <div className="mt-0.5 text-[10px] text-muted-foreground">{item.projectName}{item.taskId ? ` · task #${item.taskId}` : ''}{canLink ? ' · open in Project Command →' : ''}</div>}
                       </>
                     )

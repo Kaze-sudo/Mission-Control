@@ -5,7 +5,10 @@ import { Button } from '@/components/ui/button'
 import { ApiError, apiFetch } from '@/lib/api-client'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { useNavigateToPanel, useNavigateToProjectCommand } from '@/lib/navigation'
+import { agentRegistryHref } from '@/lib/agent-link'
 import { useRunEventPulse } from '@/lib/use-run-events'
+import { parseProjectQueryParam } from '@/lib/project-link'
+import { holdMeta } from '@/lib/agentos-hold-codes'
 import { useMissionControl } from '@/store'
 
 type RunState =
@@ -50,6 +53,44 @@ interface RunsResponse {
 }
 
 interface ProjectOption { id: number; name: string }
+
+interface RunAttempt {
+  delegationId: string
+  attempt: number
+  status: string
+  live: boolean
+  startedAt: number | null
+  completedAt: number | null
+  durationSeconds: number | null
+  errorClass: string | null
+  errorMessage: string | null
+  resultSummary: string | null
+  routingAgentName: string | null
+  specialistName: string | null
+  ecosystem: string | null
+}
+
+interface RunTimelineEntry {
+  at: number
+  kind: 'task' | 'delegation' | 'review' | 'activity'
+  title: string
+  detail: string | null
+  ref: string
+}
+
+interface RunDetail {
+  task: {
+    id: number
+    title: string
+    status: string
+    projectId: number | null
+    objectiveId: number | null
+    createdAt: number | null
+    updatedAt: number | null
+  } | null
+  attempts: RunAttempt[]
+  timeline: RunTimelineEntry[]
+}
 
 const ACTIVE_STATES = new Set<RunState>(['QUEUED', 'HELD', 'WAITING', 'RUNNING', 'REVIEWING', 'RETRYING'])
 
@@ -96,28 +137,6 @@ const ERROR_CLASS_LABELS: Record<string, string> = {
   dispatch_rejected: 'Dispatch rejected / no candidate',
 }
 
-/**
- * Phase 9: distinct, human explanation + real next action per machine-readable
- * hold code (shared read model `holdCode` from /api/agentos/runs). Blocked work
- * is never collapsed into a generic error, and every next action deep-links to
- * the surface that can actually resolve it.
- */
-const HOLD_META: Record<string, { label: string; chip: string; next?: { label: string; kind: 'approvals' | 'command' } }> = {
-  project_paused: { label: 'Project paused', chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40', next: { label: 'Resume in Project Command', kind: 'command' } },
-  project_blocked: { label: 'Project blocked', chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40', next: { label: 'Resolve in Project Command', kind: 'command' } },
-  project_inactive: { label: 'Project not activated', chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40', next: { label: 'Activate in Project Command', kind: 'command' } },
-  policy_concurrency: { label: 'Concurrency limit', chip: 'bg-violet-500/15 text-violet-300 border-violet-500/40' },
-  approval_required: { label: 'Approval required', chip: 'bg-sky-500/15 text-sky-300 border-sky-500/40', next: { label: 'Approve plan', kind: 'approvals' } },
-  approval_stale: { label: 'Approval stale', chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40', next: { label: 'Re-approve plan', kind: 'approvals' } },
-  provider_402: { label: 'Provider 402 — insufficient balance', chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-  provider_auth: { label: 'Provider auth failure', chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-  timeout: { label: 'Timed out', chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-  host_connection: { label: 'Host connection failure', chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-  model_unavailable: { label: 'Model unavailable', chip: 'bg-orange-500/15 text-orange-300 border-orange-500/40' },
-  dispatch_rejected: { label: 'Dispatch rejected', chip: 'bg-orange-500/15 text-orange-300 border-orange-500/40' },
-  queued_dispatch: { label: 'Queued for dispatch', chip: 'bg-slate-500/15 text-slate-300 border-slate-500/30' },
-}
-
 export function AgentOSRunsPanel() {
   const navigateToProject = useNavigateToProjectCommand()
   const navigateToPanel = useNavigateToPanel()
@@ -137,6 +156,10 @@ export function AgentOSRunsPanel() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [lastRefreshed, setLastRefreshed] = useState<number | null>(null)
+  const [details, setDetails] = useState<Record<number, RunDetail>>({})
+  const [detailBusy, setDetailBusy] = useState<number | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [objectiveFilter, setObjectiveFilter] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -162,6 +185,40 @@ export function AgentOSRunsPanel() {
   useSmartPoll(load, hasActive ? 5_000 : 30_000)
   useRunEventPulse(load)
 
+  // Deep link contract (MC-11): Project Command and other surfaces link here
+  // with ?project=&objective= so the round trip keeps its context.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const project = parseProjectQueryParam(params.get('project'))
+    const objective = parseProjectQueryParam(params.get('objective'))
+    if (project !== null) setProjectFilter(String(project))
+    if (objective !== null) setObjectiveFilter(objective)
+  }, [])
+
+  const loadDetail = useCallback(async (taskId: number) => {
+    setDetailBusy(taskId)
+    setDetailError(null)
+    try {
+      const data = await apiFetch<{ detail?: RunDetail }>(`/api/agentos/runs?task_id=${taskId}`)
+      if (data.detail) setDetails(prev => ({ ...prev, [taskId]: data.detail! }))
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : 'Failed to load execution history')
+    } finally {
+      setDetailBusy(null)
+    }
+  }, [])
+
+  // Load recorded history lazily when a row is expanded.
+  useEffect(() => {
+    for (const run of runs) {
+      if (!expanded.has(run.id)) continue
+      if (details[run.taskId] || detailBusy === run.taskId) continue
+      void loadDetail(run.taskId)
+      break
+    }
+  }, [expanded, runs, details, detailBusy, loadDetail])
+
   const loadProjects = useCallback(async () => {
     try {
       const data = await apiFetch<{ projects?: ProjectOption[] }>('/api/projects')
@@ -179,6 +236,10 @@ export function AgentOSRunsPanel() {
     }
     return [...found].sort()
   }, [runs])
+
+  const visibleRuns = useMemo(() => (
+    objectiveFilter === null ? runs : runs.filter(run => run.objectiveId === objectiveFilter)
+  ), [runs, objectiveFilter])
 
   const counts = useMemo(() => {
     const by = summary?.byState || {}
@@ -355,6 +416,19 @@ export function AgentOSRunsPanel() {
               <option value="">All ecosystems</option>
               {ecosystems.map(eco => <option key={eco} value={eco}>{eco}</option>)}
             </select>
+            {objectiveFilter !== null && (
+              <span className="flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[10px] text-primary">
+                objective #{objectiveFilter}
+                <button
+                  type="button"
+                  onClick={() => setObjectiveFilter(null)}
+                  className="text-muted-foreground hover:text-foreground"
+                  title="Clear objective filter"
+                >
+                  ×
+                </button>
+              </span>
+            )}
             <input
               value={agentQuery}
               onChange={e => setAgentQuery(e.target.value)}
@@ -376,8 +450,8 @@ export function AgentOSRunsPanel() {
             <div className="text-sm text-muted-foreground">No AgentOS runs yet. Plan and execute an objective from Project Command to see live execution here.</div>
           )
         ) : (
-          <div className="space-y-2">
-            {runs.map(run => {
+                      <div className="space-y-2">
+            {visibleRuns.map(run => {
               const tone = stateTone(run.state)
               const isOpen = expanded.has(run.id)
               const who = run.specialistName || run.routingAgentName || 'unassigned'
@@ -417,8 +491,8 @@ export function AgentOSRunsPanel() {
                         <Field label="Objective" value={run.objectiveTitle ? `${run.objectiveTitle} (${run.objectiveStatus || '?'})` : run.objectiveId ? `Objective #${run.objectiveId}` : '—'} />
                         <Field label="Project" value={run.projectName || (run.projectId ? `Project #${run.projectId}` : '—')} />
                         <Field label="Ecosystem" value={run.ecosystem || '—'} />
-                        <Field label="Routing agent" value={run.routingAgentName || '—'} />
-                        <Field label="Specialist" value={run.specialistName || '—'} />
+                        <LinkField label="Routing agent" value={run.routingAgentName} />
+                        <LinkField label="Specialist" value={run.specialistName} />
                         <Field label="Delegation" value={run.delegationId ? `${shortId(run.delegationId)} (${run.delegationStatus || '?'})` : 'none — queued before claim'} />
                         {run.kind === 'delegation' && (
                           <>
@@ -433,26 +507,24 @@ export function AgentOSRunsPanel() {
                         {run.holdReason && (
                           <div className="sm:col-span-2 xl:col-span-3">
                             <div className="flex flex-wrap items-center gap-2 mb-1">
-                              {run.holdCode && HOLD_META[run.holdCode] && (
-                                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${HOLD_META[run.holdCode].chip}`}>
-                                  {HOLD_META[run.holdCode].label}
-                                </span>
-                              )}
-                              {run.holdCode && HOLD_META[run.holdCode]?.next && (
+                              <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${holdMeta(run.holdCode).chip}`}>
+                                {holdMeta(run.holdCode).label}
+                              </span>
+                              {holdMeta(run.holdCode).next && (
                                 <Button
                                   size="sm"
                                   variant="outline"
                                   onClick={() => {
-                                    const kind = HOLD_META[run.holdCode!].next!.kind
-                                    if (kind === 'approvals') navigateToPanel('approvals')
+                                    if (holdMeta(run.holdCode).next!.target === 'approvals') navigateToPanel('approvals')
                                     else if (run.projectId !== null) navigateToProject(run.projectId, run.objectiveId ?? undefined)
                                   }}
                                 >
-                                  {HOLD_META[run.holdCode].next!.label}
+                                  {holdMeta(run.holdCode).next!.label}
                                 </Button>
                               )}
                             </div>
                             <Field label="Why held / queued" value={run.holdReason} />
+                            <p className="mt-1 text-[10px] text-muted-foreground">{holdMeta(run.holdCode).explanation}</p>
                           </div>
                         )}
                       </div>
@@ -516,6 +588,13 @@ export function AgentOSRunsPanel() {
                         <div>Task status: {run.taskStatus}{run.kind === 'task' && run.state === 'WAITING' ? ' — dependency-gated mission' : ''}</div>
                         {run.delegationId && <div>Run key: {run.id}</div>}
                       </div>
+
+                      <ExecutionHistory
+                        detail={details[run.taskId]}
+                        busy={detailBusy === run.taskId}
+                        error={detailError}
+                        onRetry={() => void loadDetail(run.taskId)}
+                      />
                     </div>
                   )}
                 </div>
@@ -533,6 +612,115 @@ function Metric({ label, value, tone }: { label: string; value: number; tone: st
     <div className="rounded-xl border border-border bg-card px-4 py-3">
       <div className={`text-2xl font-semibold tabular-nums ${tone}`}>{value}</div>
       <div className="mt-0.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">{label}</div>
+    </div>
+  )
+}
+
+function LinkField({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div className="min-w-0">
+      <span className="font-mono uppercase tracking-wider text-muted-foreground block">{label}</span>
+      {value ? (
+        <a
+          href={agentRegistryHref(value)}
+          className="truncate block text-primary/90 underline decoration-dotted underline-offset-2 hover:text-primary"
+          title={`Open ${value} in the Agent Registry`}
+        >
+          {value}
+        </a>
+      ) : (
+        <span className="truncate block text-foreground/85">—</span>
+      )}
+    </div>
+  )
+}
+
+function ExecutionHistory({ detail, busy, error, onRetry }: {
+  detail: RunDetail | undefined
+  busy: boolean
+  error: string | null
+  onRetry: () => void
+}) {
+  if (busy && !detail) {
+    return <div className="text-[11px] text-muted-foreground">Loading recorded execution history…</div>
+  }
+  if (error && !detail) {
+    return (
+      <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
+        {error}{' '}
+        <button type="button" onClick={onRetry} className="underline">Retry</button>
+      </div>
+    )
+  }
+  if (!detail) return null
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="mb-1.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+          Attempt history ({detail.attempts.length})
+        </div>
+        {detail.attempts.length === 0 ? (
+          <div className="text-[11px] text-muted-foreground">No attempt recorded yet — this run has not been claimed.</div>
+        ) : (
+          <ol className="space-y-1.5">
+            {[...detail.attempts].reverse().map(attempt => (
+              <li
+                key={attempt.delegationId}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] ${attempt.live ? 'border-sky-500/40 bg-sky-500/5' : 'border-border/40 bg-background/30'}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-foreground/80">attempt {attempt.attempt}</span>
+                  <span className="rounded border border-border/50 px-1.5 py-0.5 text-[9px] uppercase">{attempt.status}</span>
+                  {attempt.live && (
+                    <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[9px] uppercase text-sky-300">live</span>
+                  )}
+                  <span className="text-muted-foreground">
+                    {attempt.specialistName || attempt.routingAgentName || 'unassigned'}
+                    {attempt.ecosystem ? ` · ${attempt.ecosystem}` : ''}
+                  </span>
+                  <span className="ml-auto text-muted-foreground">
+                    {fmtEpoch(attempt.startedAt)} → {attempt.completedAt ? fmtEpoch(attempt.completedAt) : '—'} · {fmtDuration(attempt.durationSeconds)}
+                  </span>
+                </div>
+                {attempt.errorMessage && (
+                  <div className="mt-1 text-rose-400/90">
+                    {attempt.errorClass ? `[${ERROR_CLASS_LABELS[attempt.errorClass] || attempt.errorClass}] ` : ''}
+                    {attempt.errorMessage}
+                  </div>
+                )}
+                {attempt.resultSummary && (
+                  <div className="mt-1 line-clamp-2 text-foreground/75">{attempt.resultSummary}</div>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      <div>
+        <div className="mb-1.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+          Execution timeline ({detail.timeline.length} recorded steps)
+        </div>
+        {detail.timeline.length === 0 ? (
+          <div className="text-[11px] text-muted-foreground">No recorded transitions for this task.</div>
+        ) : (
+          <ol className="space-y-1.5 border-l border-border/50 pl-3">
+            {detail.timeline.map(entry => (
+              <li key={entry.ref} className="text-[11px]">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-mono text-[10px] text-muted-foreground">{fmtEpoch(entry.at)}</span>
+                  <span className="text-[9px] uppercase text-muted-foreground/70">{entry.kind}</span>
+                  <span className="text-foreground/85">{entry.title}</span>
+                </div>
+                {entry.detail && entry.detail !== entry.title && (
+                  <div className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground">{entry.detail}</div>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
     </div>
   )
 }

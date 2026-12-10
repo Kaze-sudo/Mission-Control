@@ -6,6 +6,7 @@ import {
   projectCommandHref,
   projectCommandPath,
   resolveProjectSelection,
+  runsHref,
 } from '@/lib/project-link'
 
 const projects = [
@@ -109,5 +110,24 @@ describe('resolveProjectSelection', () => {
       requestedInvalid: false,
       requestedId: null,
     })
+  })
+})
+
+describe('runsHref', () => {
+  it('builds the Runs deep link for a project', () => {
+    expect(runsHref(4)).toBe('/runs?project=4')
+  })
+
+  it('keeps the objective context for a mission round trip', () => {
+    expect(runsHref(4, 9)).toBe('/runs?project=4&objective=9')
+    expect(runsHref(4, null)).toBe('/runs?project=4')
+    expect(runsHref(4, 0)).toBe('/runs?project=4')
+  })
+
+  it('round trips through the shared query parsers', () => {
+    const href = runsHref(12, 34)
+    const params = new URLSearchParams(href.split('?')[1])
+    expect(parseProjectQueryParam(params.get('project'))).toBe(12)
+    expect(parseObjectiveQueryParam(params.get('objective'))).toBe(34)
   })
 })

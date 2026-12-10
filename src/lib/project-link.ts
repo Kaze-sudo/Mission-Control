@@ -34,6 +34,19 @@ export function objectiveCommandHref(projectId: number, objectiveId: number): st
 }
 
 /**
+ * Deep link into the Runs feed filtered to one project (and optionally one
+ * objective). Project Command uses this to travel back to the execution
+ * evidence for the project it is commanding; the Runs panel reads the same
+ * parameters on load so the round trip keeps project/objective context.
+ */
+export function runsHref(projectId: number, objectiveId?: number | null): string {
+  const base = `/runs?project=${encodeURIComponent(String(projectId))}`
+  return objectiveId !== undefined && objectiveId !== null && Number.isFinite(objectiveId) && objectiveId > 0
+    ? `${base}&objective=${encodeURIComponent(String(objectiveId))}`
+    : base
+}
+
+/**
  * Parse a raw `?objective=` query value into an objective id. Returns a
  * positive integer, or null when absent, malformed, or not a positive safe
  * integer.

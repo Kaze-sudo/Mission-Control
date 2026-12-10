@@ -7,6 +7,7 @@ import {
   retryAgentOSRun,
   type AgentOSRunDisplayState,
 } from '@/lib/agentos-runs'
+import { buildTaskRunHistory } from '@/lib/agentos-run-timeline'
 
 const DISPLAY_STATES = new Set([
   'QUEUED', 'HELD', 'WAITING', 'RUNNING', 'REVIEWING', 'RETRYING', 'COMPLETED', 'FAILED', 'CANCELLED',
@@ -26,6 +27,10 @@ const DISPLAY_STATES = new Set([
  *   ecosystem   — CLI ecosystem id (gamut, hermes, codex, claude)
  *   agent       — routing agent or specialist name (substring)
  *   limit       — cap (default 100, max 250)
+ *   task_id     — return the recorded history for one task instead of the
+ *                 feed: `{ detail: { task, attempts, timeline } }`. Attempts
+ *                 are grouped by recorded attempt number; the timeline holds
+ *                 only rows Mission Control actually wrote.
  */
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
@@ -42,6 +47,13 @@ export async function GET(request: NextRequest) {
       .filter((value): value is AgentOSRunDisplayState => DISPLAY_STATES.has(value as AgentOSRunDisplayState))
     const limitRaw = search.get('limit')
     const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : 100
+
+    const taskIdRaw = search.get('task_id')
+    if (taskIdRaw && /^\d+$/.test(taskIdRaw) && Number(taskIdRaw) > 0) {
+      const detail = buildTaskRunHistory({ workspaceId, taskId: Number(taskIdRaw) })
+      if (!detail.task) return NextResponse.json({ error: 'Task not found in this workspace' }, { status: 404 })
+      return NextResponse.json({ ok: true, detail })
+    }
 
     const result = listAgentOSRuns({
       workspaceId,

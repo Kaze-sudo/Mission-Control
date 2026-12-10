@@ -6,6 +6,8 @@ import { ApiError, apiFetch } from '@/lib/api-client'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { useRunEventPulse } from '@/lib/use-run-events'
 import { objectiveCommandHref } from '@/lib/project-link'
+import { agentRegistryHref } from '@/lib/agent-link'
+import { holdCodeFromErrorMessage, holdMeta } from '@/lib/agentos-hold-codes'
 import { useMissionControl } from '@/store'
 
 /**
@@ -71,6 +73,22 @@ interface ReviewItem {
   delegation: ReviewDelegation | null
   createdAt: number | null
   updatedAt: number | null
+}
+
+interface AttemptRow {
+  delegationId: string
+  attempt: number
+  status: string
+  live: boolean
+  startedAt: number | null
+  completedAt: number | null
+  durationSeconds: number | null
+  errorClass: string | null
+  errorMessage: string | null
+  resultSummary: string | null
+  routingAgentName: string | null
+  specialistName: string | null
+  ecosystem: string | null
 }
 
 interface ReviewsResponse {
@@ -262,6 +280,8 @@ function ReviewCard({ item, busy, onApprove, onReject }: {
     ? objectiveCommandHref(item.projectId, item.objectiveId)
     : null
   const d = item.delegation
+  const holdCode = holdCodeFromErrorMessage(d?.errorMessage)
+  const hold = holdCode ? holdMeta(holdCode) : null
 
   return (
     <div className={`rounded-lg border bg-card p-4 ${isQualityReview ? 'border-violet-500/40' : 'border-sky-500/30'}`}>
@@ -294,7 +314,16 @@ function ReviewCard({ item, busy, onApprove, onReject }: {
       {/* Execution identity & Telemetry */}
       {d && (
         <div className="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
-          {d.specialistName && <Chip cls="border-border bg-secondary/40 text-muted-foreground">{d.specialistName}</Chip>}
+          {d.specialistName && (
+            <a href={agentRegistryHref(d.specialistName)} title={`Open ${d.specialistName} in the Agent Registry`}>
+              <Chip cls="border-primary/30 bg-primary/10 text-primary underline decoration-dotted underline-offset-2">{d.specialistName}</Chip>
+            </a>
+          )}
+          {d.routingAgentName && d.routingAgentName !== d.specialistName && (
+            <a href={agentRegistryHref(d.routingAgentName)} title={`Open ${d.routingAgentName} in the Agent Registry`}>
+              <Chip cls="border-border bg-secondary/40 text-muted-foreground underline decoration-dotted underline-offset-2">via {d.routingAgentName}</Chip>
+            </a>
+          )}
           {d.ecosystem && <Chip cls="border-border bg-secondary/40 text-muted-foreground">{d.ecosystem}</Chip>}
           {d.attempt != null && <Chip cls="border-border bg-secondary/40 text-muted-foreground">attempt {d.attempt}</Chip>}
           <span className="text-muted-foreground font-mono text-[10px]">
@@ -353,6 +382,16 @@ function ReviewCard({ item, busy, onApprove, onReject }: {
         </div>
       )}
 
+      {hold && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+          <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${hold.chip}`}>{hold.label}</span>
+          <span className="text-muted-foreground">{hold.explanation}</span>
+        </div>
+      )}
+
+      {/* Attempt history — the full retry chain for this task */}
+      <AttemptHistory taskId={item.taskId} />
+
       {/* Latest review record */}
       {item.review && (
         <div className="rounded-md border border-border/50 bg-background/30 px-3 py-1.5 mb-2 text-[11px] text-muted-foreground">
@@ -382,6 +421,66 @@ function ReviewCard({ item, busy, onApprove, onReject }: {
           Approve completes the task; reject sends it back to the executor with your reason.
         </span>
       </div>
+    </div>
+  )
+}
+
+function AttemptHistory({ taskId }: { taskId: number }) {
+  const [attempts, setAttempts] = useState<AttemptRow[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const toggle = async () => {
+    if (attempts) {
+      setAttempts(null)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await apiFetch<{ detail?: { attempts?: AttemptRow[] } }>(`/api/agentos/runs?task_id=${taskId}`)
+      setAttempts(data.detail?.attempts || [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load attempt history')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mb-2">
+      <button
+        type="button"
+        onClick={() => void toggle()}
+        disabled={busy}
+        className="text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
+      >
+        {busy ? 'Loading attempts…' : attempts ? 'Hide attempt history' : 'Attempt history'}
+      </button>
+      {error && <div className="mt-1 text-[11px] text-red-400">{error}</div>}
+      {attempts && (
+        <ol className="mt-1.5 space-y-1">
+          {attempts.length === 0 && <li className="text-[11px] text-muted-foreground">No attempt recorded for this task yet.</li>}
+          {[...attempts].reverse().map(attempt => (
+            <li
+              key={attempt.delegationId}
+              className={`rounded border px-2 py-1 text-[11px] ${attempt.live ? 'border-sky-500/40 bg-sky-500/5' : 'border-border/40 bg-background/30'}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-foreground/80">attempt {attempt.attempt}</span>
+                <span className="rounded border border-border/50 px-1.5 py-0.5 text-[9px] uppercase">{attempt.status}</span>
+                {attempt.live && <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[9px] uppercase text-sky-300">live</span>}
+                <span className="text-muted-foreground">{attempt.specialistName || attempt.routingAgentName || 'unassigned'}</span>
+                <span className="ml-auto text-muted-foreground">
+                  {fmtEpoch(attempt.startedAt)} → {attempt.completedAt ? fmtEpoch(attempt.completedAt) : '—'} · {fmtDuration(attempt.durationSeconds)}
+                </span>
+              </div>
+              {attempt.errorMessage && <div className="mt-0.5 text-red-400/90">{attempt.errorMessage}</div>}
+              {attempt.resultSummary && <div className="mt-0.5 line-clamp-2 text-foreground/75">{attempt.resultSummary}</div>}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   )
 }
