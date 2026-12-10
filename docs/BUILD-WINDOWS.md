@@ -95,6 +95,28 @@ does not set `--max-old-space-size`, and `package.json` does not either. The
 guard removes the cause of the memory growth; a large fixed heap would only
 mask regressions.
 
+## Inherited `NODE_OPTIONS` preloads (desktop shells)
+
+A wrapping terminal can export a preload, for example
+`NODE_OPTIONS=--require "C:/Users/<me>/.config/<shell>/node-loopback.cjs"`.
+Next 16 re-parses every `--require` it sees (its own `execArgv` plus
+`NODE_OPTIONS`) and joins repeated values into one string in
+`next/dist/server/lib/utils.js` (`values.require += ' ' + value`). The build
+worker then tries to load one module named `<guard> <other preload>` and fails:
+
+```
+Error: Cannot find module 'D:\mission-control\scripts\build-process-guard.cjs C:/Users/<me>/.config/<shell>/node-loopback.cjs'
+Next.js build worker exited with code: 1 and signal: null
+```
+
+Next can accept only one `--require`. `scripts/next-build.cjs` therefore writes
+one temporary preload file that requires the guard first and each inherited
+preload after it, and passes only that file as `--require`. `NODE_OPTIONS`
+keeps its other options and loses its `--require` entries for the child only.
+The caller does not need to clear `NODE_OPTIONS`; the run logs
+`[next-build] loading the build guard and inherited NODE_OPTIONS preload(s) from one file: <paths>`.
+The temporary file is removed when the build process ends.
+
 ## Machine hygiene notes
 
 - 0-byte leftovers from Docker Desktop crashes
