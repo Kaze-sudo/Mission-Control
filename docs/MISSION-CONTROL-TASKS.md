@@ -96,3 +96,23 @@ Persistent board tracking remaining work and completed Operator UX features.
 
 - **Done record:** approved and implemented a critical-limiter carve-out: with `MC_DISABLE_RATE_LIMIT=1` + explicit `MISSION_CONTROL_TEST_MODE=1`, critical IP limiters (loginLimiter) bypass ONLY requests carrying no client-IP context (no `x-real-ip`, no trusted proxies - the shared "unknown" bucket all UI/API-fixture traffic falls into); requests presenting any explicit `x-real-ip` keep full enforcement, which is exactly the isolation `tests/rate-limiting.spec.ts` uses, so it still verifies real 429 behavior. Keyed critical limiters untouched (their pinned unit contract still holds); non-critical behavior unchanged. No Playwright config or harness changes needed (both env vars were already set by `playwright.config.ts`).
 - **Evidence:** unit `src/lib/__tests__/rate-limit.test.ts` 12/12 (3 new carve-out tests, incl. dev-no-test-mode still enforced); focused pair with `security-scan-fix-route` 22/23 - same 12/12; typecheck exit 0; eslint on both touched files exit 0; `pnpm build` exit 0 (standalone artifact rebuilt to embed the change); full Playwright suite ONE-SHOT GREEN 522 passed / 1 skipped / 0 failed, exit 0 (`rate-limiting.spec.ts` green: "blocks login after 5 rapid failed attempts").
+
+### MC-07 - Retry + Attempt History (Done 2026-12-10)
+
+- **Status:** DONE
+- **Grouped attempt history in the review queue item:** every card in `AgentOSReviewsPanel` renders `AttemptHistory` for its task. It reads `GET /api/agentos/runs?task_id=<id>` and lists the grouped attempts newest-first with status, a live marker for the newest active attempt, agent, start/end time, duration, error class and message, and result. The same read model feeds the Runs panel's expanded row, so the two surfaces cannot disagree.
+- **In-flight retry guard:** `retryAgentOSRun` refuses a task that is still in flight (`inbox`, `assigned`, `in_progress`, `review`, `quality_review`, `awaiting_owner`) even when a failed delegation row is still the newest ledger entry. A second retry can no longer start a duplicate attempt, and the refusal names the in-flight state.
+- **Tests:**
+  - `src/lib/__tests__/agentos-retry-inflight.test.ts` (3): a retry that re-queues the task blocks the next retry; a live task with a stale failed delegation row is refused with "still in flight" and no routing call; a foreign workspace is refused.
+  - `src/lib/__tests__/agentos-review-attempt-history-ui.test.tsx` (3): the review card loads the history from `?task_id=`, orders it newest-first with exactly one live marker, states "No attempt recorded" for a real empty, and shows a load failure instead of an empty history.
+- **Checks:** eslint exit 0 on both test files; `vitest run` on both files 6/6. Full gate for the Phase 1 work: typecheck exit 0, `pnpm test` 226 files / 2041 tests, `pnpm api:parity` exit 0 (300 operations, 0 ignored).
+
+### Phase 1 verification - recorded operator run (2026-12-10)
+
+Verification reported by the operator at this branch state, recorded as given:
+
+- `pnpm build`: exit 0.
+- `pnpm test:e2e` with the untracked `tests/agentos-approvals-reviews-empty-states.spec.ts` excluded: **513 passed, 1 skipped, 0 failed**.
+- With that spec collected it adds **4 failures**: its `login()` helper never leaves `/login?` after clicking Sign in, so none of the four Approvals / Review Queue assertions run.
+
+Follow-up on the same branch (measured later, not part of the run above): after the login guard (Sign in stays disabled until the page is interactive) and the harness fix that rebuilds a standalone artifact older than the source, the same spec passes 4/4 and the full suite reports 523 passed / 1 skipped / 0 failed.
