@@ -13433,6 +13433,14 @@
               "default": 100,
               "maximum": 250
             }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Return the recorded history for one task instead of the feed: { detail: { task, attempts, timeline } }. Attempts are grouped by recorded attempt number; the timeline holds only rows Mission Control actually wrote. 404 when the task is outside the caller workspace."
           }
         ],
         "responses": {

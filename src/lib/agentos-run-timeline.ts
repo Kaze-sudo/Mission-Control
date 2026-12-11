@@ -86,20 +86,19 @@ interface DelegationRow {
 }
 
 function durationSeconds(startedAt: number | null, completedAt: number | null): number | null {
-  if (startedAt === null || completedAt === null) return null
-  if (completedAt < startedAt) return null
-  return Math.max(0, completedAt - startedAt)
+  if (startedAt === null || completedAt === null || completedAt < startedAt) return null
+  return completedAt - startedAt
 }
 
-function attemptNumber(row: DelegationRow, fallbackIndex: number): number {
-  return typeof row.attempt === 'number' && row.attempt > 0 ? row.attempt : fallbackIndex + 1
+function attemptNumber(row: DelegationRow, fallback: number): number {
+  return typeof row.attempt === 'number' && row.attempt > 0 ? row.attempt : fallback
 }
 
 /** Group delegation rows into ordered per-attempt history. */
 export function groupDelegationAttempts(rows: DelegationRow[]): RunAttempt[] {
   const groups = new Map<number, DelegationRow[]>()
   rows.forEach((row, index) => {
-    const attempt = attemptNumber(row, index)
+    const attempt = attemptNumber(row, index + 1)
     const bucket = groups.get(attempt)
     if (bucket) bucket.push(row)
     else groups.set(attempt, [row])
@@ -196,9 +195,9 @@ export function buildTaskRunHistory(input: {
   const reviews = db.prepare(`
     SELECT id, reviewer, status, notes, created_at
     FROM quality_reviews
-    WHERE task_id = ?
+    WHERE task_id = ? AND workspace_id = ?
     ORDER BY created_at ASC, id ASC
-  `).all(input.taskId) as Array<{
+  `).all(input.taskId, input.workspaceId) as Array<{
     id: number
     reviewer: string
     status: string
@@ -220,7 +219,6 @@ export function buildTaskRunHistory(input: {
   }>
 
   const entries: RunTimelineEntry[] = []
-  const seenActivityRefs = new Set<string>()
 
   if (taskRow.created_at !== null && taskRow.created_at > 0) {
     entries.push({
@@ -233,7 +231,7 @@ export function buildTaskRunHistory(input: {
   }
 
   for (const delegation of delegations) {
-    const attempt = attemptNumber(delegation, 0)
+    const attempt = attemptNumber(delegation, 1)
     const who = delegation.specialist_name || delegation.routing_agent_name || delegation.platoon_id || 'specialist'
     if (delegation.created_at !== null) {
       entries.push({
@@ -271,21 +269,17 @@ export function buildTaskRunHistory(input: {
 
   for (const activity of activities) {
     if (activity.created_at === null) continue
-    const ref = `activity:${activity.id}`
-    if (seenActivityRefs.has(ref)) continue
-    seenActivityRefs.add(ref)
     entries.push({
       at: activity.created_at,
       kind: 'activity',
       title: timelineTitleForActivity(activity.type, activity.description),
       detail: activity.description || null,
-      ref,
+      ref: `activity:${activity.id}`,
     })
   }
 
-  // Chronological order only. `seenActivityRefs` guarantees one entry per row;
-  // equal timestamps keep their recorded insertion order because Array#sort is
-  // stable.
+  // One entry per recorded row. Equal timestamps keep their recorded insertion
+  // order because Array#sort is stable.
   entries.sort((a, b) => a.at - b.at)
 
   return {

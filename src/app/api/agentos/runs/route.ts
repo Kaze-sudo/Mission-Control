@@ -49,7 +49,10 @@ export async function GET(request: NextRequest) {
     const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : 100
 
     const taskIdRaw = search.get('task_id')
-    if (taskIdRaw && /^\d+$/.test(taskIdRaw) && Number(taskIdRaw) > 0) {
+    if (taskIdRaw !== null && taskIdRaw !== '') {
+      if (!/^\d+$/.test(taskIdRaw) || Number(taskIdRaw) <= 0) {
+        return NextResponse.json({ error: 'task_id must be a positive integer' }, { status: 400 })
+      }
       const detail = buildTaskRunHistory({ workspaceId, taskId: Number(taskIdRaw) })
       if (!detail.task) return NextResponse.json({ error: 'Task not found in this workspace' }, { status: 404 })
       return NextResponse.json({ ok: true, detail })

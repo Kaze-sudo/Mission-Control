@@ -288,7 +288,15 @@ describe('POST /api/quality-review — reject decision', () => {
     }))
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toMatchObject({ success: true, id: expect.any(Number) })
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      id: expect.any(Number),
+      taskTitle: 'Needs rework',
+      previousStatus: 'review',
+      taskStatus: 'inbox',
+      reworkQueued: false,
+      needsAssignment: true,
+    })
 
     const rows = reviewRows(db, 12)
     expect(rows).toHaveLength(1)

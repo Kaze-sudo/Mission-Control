@@ -37,7 +37,8 @@ function seedSchema(db: InstanceType<typeof Database>): void {
     );
     CREATE TABLE quality_reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, reviewer TEXT NOT NULL,
-      status TEXT NOT NULL, notes TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      status TEXT NOT NULL, notes TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      workspace_id INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE activities (
       id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, entity_type TEXT NOT NULL,
@@ -159,6 +160,18 @@ describe('buildTaskRunHistory', () => {
     ])
     // Every entry points at a recorded row.
     expect(timeline.every(entry => /^(task|delegation|review|activity):/.test(entry.ref))).toBe(true)
+  })
+
+  it('never reads a review row from another workspace', () => {
+    db.prepare("INSERT INTO quality_reviews (task_id, reviewer, status, notes, created_at, workspace_id) VALUES (42, 'Other', 'approved', 'elsewhere', 1300, 2)").run()
+    db.prepare("INSERT INTO quality_reviews (task_id, reviewer, status, notes, created_at, workspace_id) VALUES (42, 'Aegis', 'approved', 'here', 1400, 1)").run()
+
+    const { timeline } = buildTaskRunHistory({ workspaceId: 1, taskId: 42 })
+
+    expect(timeline.map(entry => entry.title)).toEqual([
+      'Task created',
+      'Review approved by Aegis',
+    ])
   })
 
   it('emits no timeline steps when nothing was recorded beyond the task row', () => {

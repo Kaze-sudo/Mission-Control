@@ -158,7 +158,7 @@ export function AgentOSRunsPanel() {
   const [lastRefreshed, setLastRefreshed] = useState<number | null>(null)
   const [details, setDetails] = useState<Record<number, RunDetail>>({})
   const [detailBusy, setDetailBusy] = useState<number | null>(null)
-  const [detailError, setDetailError] = useState<string | null>(null)
+  const [detailError, setDetailError] = useState<Record<number, string | null>>({})
   const [objectiveFilter, setObjectiveFilter] = useState<number | null>(null)
 
   const load = useCallback(async () => {
@@ -198,12 +198,12 @@ export function AgentOSRunsPanel() {
 
   const loadDetail = useCallback(async (taskId: number) => {
     setDetailBusy(taskId)
-    setDetailError(null)
+    setDetailError(prev => ({ ...prev, [taskId]: null }))
     try {
       const data = await apiFetch<{ detail?: RunDetail }>(`/api/agentos/runs?task_id=${taskId}`)
       if (data.detail) setDetails(prev => ({ ...prev, [taskId]: data.detail! }))
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : 'Failed to load execution history')
+      setDetailError(prev => ({ ...prev, [taskId]: err instanceof Error ? err.message : 'Failed to load execution history' }))
     } finally {
       setDetailBusy(null)
     }
@@ -592,7 +592,7 @@ export function AgentOSRunsPanel() {
                       <ExecutionHistory
                         detail={details[run.taskId]}
                         busy={detailBusy === run.taskId}
-                        error={detailError}
+                        error={detailError[run.taskId] ?? null}
                         onRetry={() => void loadDetail(run.taskId)}
                       />
                     </div>
