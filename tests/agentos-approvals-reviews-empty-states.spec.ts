@@ -96,7 +96,14 @@ async function login(page: Page) {
   await page.goto('/login')
   await page.getByLabel('Username').fill(operator!.username)
   await page.getByLabel('Password').fill(OPERATOR_PASS)
+  // Name the real reason when sign-in does not leave the page: a refused POST
+  // (401/429) or a form that never reached its handler both used to surface as
+  // a bare URL mismatch on '/login?'.
+  const loginResponse = page.waitForResponse(
+    (response) => response.url().includes('/api/auth/login') && response.request().method() === 'POST',
+  )
   await page.getByRole('button', { name: 'Sign in' }).click()
+  expect((await loginResponse).status()).toBe(200)
   await expect(page).toHaveURL(/\/$/)
 }
 
