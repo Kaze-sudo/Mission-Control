@@ -77,6 +77,8 @@ function runBlocking(command, args, options = {}) {
       cwd: repoRoot,
       env: baseEnv,
       stdio: 'inherit',
+      // pnpm is a .cmd shim on Windows, which spawn cannot run without a shell.
+      shell: process.platform === 'win32',
       ...options,
     })
     child.on('error', reject)
@@ -249,7 +251,49 @@ if (mode === 'gateway') {
 
 const buildIdPath = path.join(repoRoot, '.next', 'BUILD_ID')
 
-if (!fs.existsSync(buildIdPath)) {
+/**
+ * Newest mtime of the code this harness serves. Test files are skipped because
+ * they never reach the bundle, so editing a test must not force a rebuild.
+ */
+const SOURCE_ROOTS = ['src', 'public']
+const SOURCE_FILES = ['next.config.js', 'package.json', 'postcss.config.mjs', 'tsconfig.json']
+
+function newestSourceMtimeMs(root) {
+  let newest = 0
+  const consider = (file) => {
+    try {
+      const { mtimeMs } = fs.statSync(file)
+      if (mtimeMs > newest) newest = mtimeMs
+    } catch {
+      // A file that vanished mid-scan cannot be newer than the artifact.
+    }
+  }
+  for (const entry of SOURCE_FILES) consider(path.join(root, entry))
+  for (const dir of SOURCE_ROOTS) {
+    const abs = path.join(root, dir)
+    if (!fs.existsSync(abs)) continue
+    for (const entry of fs.readdirSync(abs, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const parent = entry.parentPath ?? entry.path
+      const file = path.join(parent, entry.name)
+      if (file.includes(`${path.sep}__tests__${path.sep}`)) continue
+      consider(file)
+    }
+  }
+  return newest
+}
+
+// The harness serves `.next/standalone`, never the source. A stale artifact is
+// how a spec ends up testing old behavior (for example a login page that does
+// not hydrate), so rebuild when the artifact predates the served source.
+const artifactMtimeMs = fs.existsSync(buildIdPath) ? fs.statSync(buildIdPath).mtimeMs : 0
+const sourceMtimeMs = newestSourceMtimeMs(repoRoot)
+
+if (!artifactMtimeMs) {
+  process.stderr.write('[openclaw-e2e] no build found - running pnpm build\n')
+  await runBlocking('pnpm', ['build'])
+} else if (sourceMtimeMs > artifactMtimeMs) {
+  process.stderr.write('[openclaw-e2e] standalone artifact is older than the source - running pnpm build\n')
   await runBlocking('pnpm', ['build'])
 }
 
@@ -284,6 +328,7 @@ app = standaloneServerPath && fs.existsSync(standaloneServerPath)
       cwd: repoRoot,
       env: baseEnv,
       stdio: 'inherit',
+      shell: process.platform === 'win32',
     })
 children.push(app)
 
