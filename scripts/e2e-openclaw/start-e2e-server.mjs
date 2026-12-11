@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
@@ -283,18 +284,74 @@ function newestSourceMtimeMs(root) {
   return newest
 }
 
+// Build inputs that mtimes cannot see: a checkout restores old timestamps, and
+// a dependency, config or Node change leaves the source mtime untouched. Hash
+// them, record the hash next to the artifact, and treat a difference as stale.
+const BUILD_INPUTS = [
+  'package.json',
+  'pnpm-lock.yaml',
+  'next.config.js',
+  'tsconfig.json',
+  'postcss.config.mjs',
+]
+const FINGERPRINT_FILE = path.join(repoRoot, '.next', 'e2e-build-inputs')
+
+function buildInputsFingerprint() {
+  const hash = crypto.createHash('sha256')
+  hash.update(`node ${process.version}\n`)
+  for (const entry of BUILD_INPUTS) {
+    const file = path.join(repoRoot, entry)
+    hash.update(`${entry}\n`)
+    try {
+      hash.update(fs.readFileSync(file))
+    } catch {
+      hash.update('missing')
+    }
+  }
+  return hash.digest('hex')
+}
+
+function recordedFingerprint() {
+  try {
+    return fs.readFileSync(FINGERPRINT_FILE, 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
+
+function recordFingerprint(value) {
+  try {
+    fs.mkdirSync(path.dirname(FINGERPRINT_FILE), { recursive: true })
+    fs.writeFileSync(FINGERPRINT_FILE, `${value}\n`)
+  } catch {
+    // A read-only artifact directory only costs a rebuild on the next run.
+  }
+}
+
 // The harness serves `.next/standalone`, never the source. A stale artifact is
 // how a spec ends up testing old behavior (for example a login page that does
-// not hydrate), so rebuild when the artifact predates the served source.
+// not hydrate), so rebuild whenever the artifact cannot be proven current.
+// MC_E2E_REBUILD=1 forces a build; MC_E2E_SKIP_BUILD=1 trusts the artifact.
 const artifactMtimeMs = fs.existsSync(buildIdPath) ? fs.statSync(buildIdPath).mtimeMs : 0
 const sourceMtimeMs = newestSourceMtimeMs(repoRoot)
+const currentFingerprint = buildInputsFingerprint()
 
-if (!artifactMtimeMs) {
-  process.stderr.write('[openclaw-e2e] no build found - running pnpm build\n')
+function buildReason() {
+  if (process.env.MC_E2E_SKIP_BUILD === '1') return null
+  if (!artifactMtimeMs) return 'no build found'
+  if (process.env.MC_E2E_REBUILD === '1') return 'MC_E2E_REBUILD=1'
+  if (recordedFingerprint() !== currentFingerprint) return 'build inputs changed'
+  if (sourceMtimeMs > artifactMtimeMs) return 'standalone artifact is older than the source'
+  return null
+}
+
+const reason = buildReason()
+if (reason) {
+  process.stderr.write(`[openclaw-e2e] ${reason} - running pnpm build\n`)
   await runBlocking('pnpm', ['build'])
-} else if (sourceMtimeMs > artifactMtimeMs) {
-  process.stderr.write('[openclaw-e2e] standalone artifact is older than the source - running pnpm build\n')
-  await runBlocking('pnpm', ['build'])
+  recordFingerprint(currentFingerprint)
+} else if (process.env.MC_E2E_SKIP_BUILD === '1') {
+  process.stderr.write('[openclaw-e2e] MC_E2E_SKIP_BUILD=1 - serving the existing artifact\n')
 }
 
 const standaloneServerPath = findStandaloneServer(repoRoot)
