@@ -21,6 +21,7 @@ export default defineConfig({
     command: 'node scripts/e2e-openclaw/start-e2e-server.mjs --mode=gateway',
     url: 'http://127.0.0.1:3005',
     reuseExistingServer: false,
-    timeout: 120_000,
+    // The harness rebuilds the standalone artifact when it predates the source.
+    timeout: 600_000,
   },
 })

@@ -5,6 +5,12 @@ import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
 import Database from 'better-sqlite3'
+import {
+  buildInputsFingerprint,
+  newestBuildInputMtimeMs,
+  readRecordedFingerprint,
+  recordFingerprint,
+} from './build-inputs.mjs'
 
 async function findAvailablePort(host = '127.0.0.1') {
   return await new Promise((resolve, reject) => {
@@ -41,6 +47,10 @@ const openCodeDir = path.join(runtimeRoot, '.local', 'share', 'opencode')
 const openCodeDbPath = path.join(openCodeDir, 'opencode-e2e.db')
 const mockBinDir = path.join(repoRoot, 'scripts', 'e2e-openclaw', 'bin')
 const skillsRoot = path.join(runtimeRoot, 'skills')
+// Claude Code home for the offline harness: /api/status derives `claudeHome`
+// from existsSync(<claudeHome>/projects), so seed one under the runtime root
+// instead of depending on the host's real ~/.claude.
+const claudeHomeDir = path.join(runtimeRoot, '.claude')
 
 function findStandaloneServer(root) {
   const direct = path.join(root, '.next', 'standalone', 'server.js')
@@ -73,6 +83,8 @@ function runBlocking(command, args, options = {}) {
       cwd: repoRoot,
       env: baseEnv,
       stdio: 'inherit',
+      // pnpm is a .cmd shim on Windows, which spawn cannot run without a shell.
+      shell: process.platform === 'win32',
       ...options,
     })
     child.on('error', reject)
@@ -87,6 +99,7 @@ fs.rmSync(runtimeRoot, { recursive: true, force: true })
 fs.mkdirSync(runtimeRoot, { recursive: true })
 fs.mkdirSync(dataDir, { recursive: true })
 fs.mkdirSync(openCodeDir, { recursive: true })
+fs.mkdirSync(path.join(claudeHomeDir, 'projects'), { recursive: true })
 fs.cpSync(fixtureSource, runtimeRoot, { recursive: true })
 
 const openCodeDb = new Database(openCodeDbPath)
@@ -205,6 +218,7 @@ const baseEnv = {
   OPENCLAW_GATEWAY_HOST: gatewayHost,
   OPENCLAW_GATEWAY_PORT: gatewayPort,
   OPENCLAW_BIN: path.join(mockBinDir, 'openclaw'),
+  MC_CLAUDE_HOME: claudeHomeDir,
   OPENCODE_BIN: path.join(mockBinDir, 'opencode'),
   CLAWDBOT_BIN: path.join(mockBinDir, 'clawdbot'),
   MC_SKILLS_USER_AGENTS_DIR: path.join(skillsRoot, 'user-agents'),
@@ -243,11 +257,97 @@ if (mode === 'gateway') {
 
 const buildIdPath = path.join(repoRoot, '.next', 'BUILD_ID')
 
-if (!fs.existsSync(buildIdPath)) {
+/**
+ * Newest mtime of the code this harness serves. Test files are skipped because
+ * they never reach the bundle, so editing a test must not force a rebuild.
+ */
+const SOURCE_ROOTS = ['src', 'public']
+const SOURCE_FILES = ['next.config.js', 'package.json', 'postcss.config.mjs', 'tsconfig.json']
+
+function newestSourceMtimeMs(root) {
+  let newest = 0
+  const consider = (file) => {
+    try {
+      const { mtimeMs } = fs.statSync(file)
+      if (mtimeMs > newest) newest = mtimeMs
+    } catch {
+      // A file that vanished mid-scan cannot be newer than the artifact.
+    }
+  }
+  for (const entry of SOURCE_FILES) consider(path.join(root, entry))
+  for (const dir of SOURCE_ROOTS) {
+    const abs = path.join(root, dir)
+    if (!fs.existsSync(abs)) continue
+    for (const entry of fs.readdirSync(abs, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const parent = entry.parentPath ?? entry.path
+      const file = path.join(parent, entry.name)
+      if (file.includes(`${path.sep}__tests__${path.sep}`)) continue
+      consider(file)
+    }
+  }
+  return newest
+}
+
+// Build inputs that mtimes cannot see: a checkout restores old timestamps, and
+// a dependency, config or Node change leaves the source mtime untouched. Hash
+// them, record the hash next to the artifact, and treat a difference as stale.
+// The rule lives in build-inputs.mjs so the gate command records the same
+// fingerprint after its own build.
+
+// The harness serves `.next/standalone`, never the source. A stale artifact is
+// how a spec ends up testing old behavior (for example a login page that does
+// not hydrate), so rebuild whenever the artifact cannot be proven current.
+// MC_E2E_REBUILD=1 forces a build; MC_E2E_SKIP_BUILD=1 trusts the artifact.
+const artifactMtimeMs = fs.existsSync(buildIdPath) ? fs.statSync(buildIdPath).mtimeMs : 0
+const sourceMtimeMs = newestSourceMtimeMs(repoRoot)
+const currentFingerprint = buildInputsFingerprint(repoRoot)
+const artifactIsFresh = artifactMtimeMs > Math.max(sourceMtimeMs, newestBuildInputMtimeMs(repoRoot))
+
+function buildReason() {
+  if (process.env.MC_E2E_SKIP_BUILD === '1') return null
+  if (!artifactMtimeMs) return 'no build found'
+  if (process.env.MC_E2E_REBUILD === '1') return 'MC_E2E_REBUILD=1'
+  // A recorded fingerprint is the strong proof. Without one, an artifact that
+  // is newer than every input and every source file is still provably current.
+  const recorded = readRecordedFingerprint(repoRoot)
+  if (recorded) return recorded === currentFingerprint ? null : 'build inputs changed'
+  if (artifactIsFresh) return null
+  if (sourceMtimeMs > artifactMtimeMs) return 'standalone artifact is older than the source'
+  return 'build inputs changed'
+}
+
+const reason = buildReason()
+if (reason) {
+  process.stderr.write(`[openclaw-e2e] ${reason} - running pnpm build\n`)
   await runBlocking('pnpm', ['build'])
+  recordFingerprint(repoRoot, currentFingerprint)
+} else if (process.env.MC_E2E_SKIP_BUILD === '1') {
+  process.stderr.write('[openclaw-e2e] MC_E2E_SKIP_BUILD=1 - serving the existing artifact\n')
+} else {
+  recordFingerprint(repoRoot, currentFingerprint)
 }
 
 const standaloneServerPath = findStandaloneServer(repoRoot)
+
+// Serve a hydrated UI: the standalone artifact does not embed .next/static or
+// public/ on this repo's build path, so the served HTML references chunk
+// hashes the standalone tree does not contain (400s). Mirror
+// scripts/start-standalone.sh and refresh both on every harness start.
+if (standaloneServerPath) {
+  const standaloneDir = path.dirname(standaloneServerPath)
+  const standaloneNextDir = path.join(standaloneDir, '.next')
+  const repoStaticDir = path.join(repoRoot, '.next', 'static')
+  const repoPublicDir = path.join(repoRoot, 'public')
+  if (fs.existsSync(repoStaticDir)) {
+    fs.rmSync(path.join(standaloneNextDir, 'static'), { recursive: true, force: true })
+    fs.cpSync(repoStaticDir, path.join(standaloneNextDir, 'static'), { recursive: true })
+  }
+  if (fs.existsSync(repoPublicDir)) {
+    fs.rmSync(path.join(standaloneDir, 'public'), { recursive: true, force: true })
+    fs.cpSync(repoPublicDir, path.join(standaloneDir, 'public'), { recursive: true })
+  }
+}
 
 app = standaloneServerPath && fs.existsSync(standaloneServerPath)
   ? spawn('node', [standaloneServerPath], {
@@ -259,6 +359,7 @@ app = standaloneServerPath && fs.existsSync(standaloneServerPath)
       cwd: repoRoot,
       env: baseEnv,
       stdio: 'inherit',
+      shell: process.platform === 'win32',
     })
 children.push(app)
 

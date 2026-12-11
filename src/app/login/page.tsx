@@ -84,6 +84,11 @@ export default function LoginPage() {
   const [pendingApproval, setPendingApproval] = useState(false)
   const [needsSetup, setNeedsSetup] = useState(false)
   const [loading, setLoading] = useState(false)
+  // The server-rendered form has no submit handler until React hydrates. Keep
+  // the submit button disabled until then: a click before hydration would
+  // otherwise run the browser's default GET submit and leave the operator on
+  // /login? with nothing submitted (and the typed values dropped).
+  const [interactive, setInteractive] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
   const [googleReady, setGoogleReady] = useState(false)
   const googleCallbackRef = useRef<((response: GoogleCredentialResponse) => void) | null>(null)
@@ -100,6 +105,10 @@ export default function LoginPage() {
   const [gatewayCustom, setGatewayCustom] = useState('')
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('idle')
   const [connectionError, setConnectionError] = useState('')
+
+  useEffect(() => {
+    setInteractive(true)
+  }, [])
 
   // Initialize gateway URL from localStorage on mount
   useEffect(() => {
@@ -526,7 +535,7 @@ export default function LoginPage() {
 
           <Button
             type="submit"
-            disabled={loading}
+            disabled={!interactive || loading}
             size="lg"
             className="w-full rounded-lg"
           >

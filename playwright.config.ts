@@ -21,7 +21,9 @@ export default defineConfig({
     command: 'node scripts/e2e-openclaw/start-e2e-server.mjs --mode=local',
     url: 'http://127.0.0.1:3005',
     reuseExistingServer: false,
-    timeout: 120_000,
+    // The harness rebuilds the standalone artifact when it predates the source,
+    // so the first run after a code change waits for a full production build.
+    timeout: 600_000,
     env: {
       ...process.env,
       MISSION_CONTROL_TEST_MODE: process.env.MISSION_CONTROL_TEST_MODE || '1',

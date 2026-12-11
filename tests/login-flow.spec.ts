@@ -36,6 +36,18 @@ test.describe('Login Flow', () => {
     await expect(page).toHaveURL(/\/login/)
   })
 
+  test('login form cannot submit before the page is interactive', async ({ page }) => {
+    // Block the client bundles so the server-rendered form never hydrates. A
+    // submit click must not fall through to the browser's default GET submit,
+    // which lands on /login? and drops the typed credentials.
+    await page.route('**/_next/static/**', (route) => route.abort())
+    await page.goto('/login')
+    await page.getByLabel('Username').fill('hydrate-guard-user')
+    await page.getByLabel('Password').fill('hydrate-guard-pass')
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+    expect(page.url()).toMatch(/\/login$/)
+  })
+
   test('login API returns session cookie on success', async ({ request }) => {
     const res = await request.post('/api/auth/login', {
       data: { username: TEST_USER, password: TEST_PASS },
