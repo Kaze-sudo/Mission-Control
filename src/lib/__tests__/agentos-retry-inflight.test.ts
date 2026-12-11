@@ -73,6 +73,20 @@ describe('retryAgentOSRun in-flight guard', () => {
     expect(attempts.n).toBe(1)
   })
 
+  it('refuses a retry while a live attempt holds the task, even with a failed delegation row attached', () => {
+    // The real duplicate-dispatch case: the task is running again, but the
+    // failed row from the earlier attempt is still the newest ledger entry.
+    db.prepare("UPDATE tasks SET status = 'in_progress' WHERE id = 5").run()
+
+    const result = retryAgentOSRun({ workspaceId: 1, taskId: 5 })
+
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('still in flight')
+    expect(state.routeCalls).toBe(0)
+    const attempts = db.prepare('SELECT COUNT(*) AS n FROM agentos_delegations WHERE task_id = 5').get() as { n: number }
+    expect(attempts.n).toBe(1)
+  })
+
   it('refuses retry for a workspace that does not own the task', () => {
     const result = retryAgentOSRun({ workspaceId: 2, taskId: 5 })
     expect(result.ok).toBe(false)
