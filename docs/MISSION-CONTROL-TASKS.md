@@ -116,3 +116,51 @@ Verification reported by the operator at this branch state, recorded as given:
 - With that spec collected it adds **4 failures**: its `login()` helper never leaves `/login?` after clicking Sign in, so none of the four Approvals / Review Queue assertions run.
 
 Follow-up on the same branch (measured later, not part of the run above): after the login guard (Sign in stays disabled until the page is interactive) and the harness fix that rebuilds a standalone artifact older than the source, the same spec passes 4/4 and the full suite reports 523 passed / 1 skipped / 0 failed.
+
+### Follow-up wave - operator UX hardening, items 2 to 12 (2026-12-11)
+
+Commit `79e1397` was pushed first (Phase 1 work, 7 commits). This wave builds on
+it.
+
+- **2. Harness build authority** DONE (`e648b13`): the harness hashes
+  `package.json`, `pnpm-lock.yaml`, `next.config.js`, `tsconfig.json`,
+  `postcss.config.mjs` and the Node version into `.next/e2e-build-inputs`, and
+  rebuilds when the hash differs from the recorded one. `MC_E2E_REBUILD=1`
+  forces a build; `MC_E2E_SKIP_BUILD=1` trusts the artifact.
+- **3. One gate command** DONE (`a39165f`): `pnpm gate` runs lint, typecheck,
+  unit, parity, build and e2e, stops at the first failure, and writes
+  `docs/gates/<date>-<commit>.md` with each step's exit code, time and the tail
+  of a failure. Variants: `--steps=`, `--skip=`, `--keep-going`, `--out=`.
+- **4. Route auth contract** DONE (`3ea5868`): `route-auth-contract.test.ts`
+  walks every `src/app/api/**/route.ts` and requires `requireRole(` or
+  `getUserFromRequest(`, unless the route is listed as public with a reason. It
+  found `/api/schedule-parse` serving any caller; it now needs a viewer session.
+- **5. Live run history** DONE (`3b291e5`): an expanded Runs row and an open
+  Review Queue attempt history refresh on the shared `mc:run-events` pulse and
+  on reconnect, so a retry appears without a manual toggle.
+- **6. Phone and tablet width** DONE (`9ae106f`): `tests/panels-responsive.spec.ts`
+  requires zero page-level horizontal overflow at 390x844 (login, Runs) and
+  768x1024 (Project Command).
+- **7. Accessibility of the new states** DONE (`3b291e5`): both history blocks
+  are polite live regions, their load failures are `role="alert"`, and the
+  history toggle reports `aria-expanded`.
+- **8. Next action per hold code** DONE (`3b291e5`): every code carries a
+  `nextStep` line, rendered in Runs, the Review Queue and Overview, including
+  the seven codes with no panel navigation. A test requires a real sentence for
+  every code.
+- **9. Spend per attempt** DONE (`3b291e5`): `attempt-cost.ts` sums
+  `agentos_execution_costs` rows bound to the delegation, and falls back to
+  `token_usage` only under the session the delegation recorded. Mixed
+  currencies are never added; a figure with a missing row is marked "partial";
+  no recorded usage stays null, never a zero cost.
+- **10. Auto-retry with backoff** DONE (`93b75cb`): `agentos-auto-retry.ts` owns
+  the schedule (30 s, doubling, capped at 15 min) and the scheduler filters on
+  it, so a down host cannot burn the five-attempt budget in one tick. A test runs
+  the SQL and the code rule against the same clock.
+- **11. Ledger invariant check** DONE (`a39165f`): `pnpm check:ledger` is
+  read-only and reports a live attempt under an ended task, a failed row under a
+  live task, two live attempts for one task, and delegations or reviews with no
+  task. It exits 1 on a finding. Run against the local data directory: clean.
+- **12. Operator runbook** DONE (`a39165f`): `docs/runbook.md` covers the gate,
+  the E2E harness, its rebuild rules and two build switches, the parity and
+  ledger checks, and the common failures.
