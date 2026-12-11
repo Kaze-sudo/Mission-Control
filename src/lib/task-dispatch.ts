@@ -18,6 +18,7 @@ import { syncTaskOutbound } from './github-sync-engine'
 import { classifyModelProvider, getDispatchModelId, getModelByAlias } from './models'
 import { getMiniMaxApiKey, resolveMiniMaxEndpoint } from './minimax'
 import { getPlatoonCommander } from './platoon-commanders'
+import { DISPATCH_RETRY_DUE_SQL } from './agentos-auto-retry'
 import { runGamutAgent } from './gamut-host'
 import { checkAgentOSDispatchGuard, mayAgentosLifecycleAdvance } from './project-command'
 import { promoteReadyObjectiveMissions, reconcileObjectiveStatuses } from './objective-planning'
@@ -1980,6 +1981,8 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
   promoteReadyObjectiveMissions()
   reconcileObjectiveStatuses()
 
+  const now = Math.floor(Date.now() / 1000)
+
   const tasks = db.prepare(`
     SELECT t.*, a.name as agent_name, a.id as agent_id, a.config as agent_config,
            a.source as agent_source, a.runtime_type as agent_runtime_type,
@@ -1991,11 +1994,14 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
     WHERE t.status = 'assigned'
       AND w.isolation = 'shared'
       AND t.assigned_to IS NOT NULL
+      -- Backoff: a task that just failed waits before its next attempt, so a
+      -- burst of scheduler ticks cannot spend the whole retry budget at once.
+      AND ${DISPATCH_RETRY_DUE_SQL}
     ORDER BY
       CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
       t.created_at ASC
     LIMIT 3
-  `).all() as (DispatchableTask & { tags?: string })[]
+  `).all(now) as (DispatchableTask & { tags?: string })[]
 
   if (tasks.length === 0) {
     return { ok: true, message: 'No assigned tasks to dispatch' }
@@ -2009,7 +2015,6 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
   }
 
   const results: Array<{ id: number; success: boolean; error?: string }> = []
-  const now = Math.floor(Date.now() / 1000)
 
   for (const task of tasks) {
     if (task.agent_source === 'agentos-external') {
