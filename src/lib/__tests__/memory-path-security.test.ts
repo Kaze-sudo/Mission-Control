@@ -12,6 +12,11 @@ describe('memory path security boundary', () => {
     'folder//note.md',
     'folder/./note.md',
     'folder/\0note.md',
+    // Win32 strips trailing dots and spaces from a segment, so '.. ' resolves
+    // as '..' at the filesystem boundary and leaves the root.
+    '.. ',
+    'folder/.. /escape.md',
+    'folder/note.md ',
   ])('rejects non-canonical path %j', (path) => {
     expect(() => canonicalizeMemoryRelativePath(path)).toThrow()
     expect(isPathAllowed(path)).toBe(false)

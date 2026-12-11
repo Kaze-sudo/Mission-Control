@@ -10,7 +10,9 @@ const SAFE_BASE = '/srv/mission-control/memory'
 /** Cross-platform containment check: resolved lies strictly inside SAFE_BASE. */
 function isWithinBase(resolved: string): boolean {
   const rel = path.relative(SAFE_BASE, resolved)
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+  // Only the parent segment itself escapes. A name that merely starts with two
+  // dots ('..!', '..notes.md') is an ordinary file inside the root.
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
 }
 const safeSegment = fc
   .stringMatching(/^[A-Za-z0-9_-]{1,20}$/)
