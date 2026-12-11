@@ -164,3 +164,11 @@ it.
 - **12. Operator runbook** DONE (`a39165f`): `docs/runbook.md` covers the gate,
   the E2E harness, its rebuild rules and two build switches, the parity and
   ledger checks, and the common failures.
+- **Gate (2026-12-11)** PASSED 6/6: ESLint, TypeScript, unit 229 files / 2056
+  tests, API parity, production build, E2E 526 passed / 1 skipped / 0 failed in
+  3.4 min. Report: `docs/gates/2026-12-11-cd01e73-dirty-08-54-42.md`.
+  - The first gate run failed one test only: the new responsive spec matched two
+    headings named "Project Command". The selector is exact and the spec is 3/3.
+  - The gate now records the build fingerprint after its build step, so the E2E
+    harness that follows does not rebuild the same tree. That run took 3.4 min
+    against 9.4 min before.

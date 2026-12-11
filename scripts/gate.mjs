@@ -16,6 +16,7 @@
  *   pnpm gate --out=docs/gates/x.md    # fixed report path
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { recordFingerprint } from './e2e-openclaw/build-inputs.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -163,6 +164,9 @@ for (const step of steps) {
   const result = await runStep(step)
   results.push(result)
   process.stdout.write(`[gate] ${step.label}: ${result.code === 0 ? 'pass' : `FAIL (exit ${result.code})`} in ${fmtSeconds(result.seconds)}\n`)
+  // Record what the build was made from, so the E2E harness that follows this
+  // command does not rebuild the same tree a second time.
+  if (result.code === 0 && step.id === 'build') recordFingerprint(process.cwd())
   if (result.code !== 0) {
     failed = true
     if (!keepGoing) {

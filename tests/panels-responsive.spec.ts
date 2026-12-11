@@ -35,7 +35,8 @@ async function login(page: Page) {
 
 async function openPanel(page: Page, path: string, headingName: string) {
   await page.goto(path)
-  const heading = page.getByRole('heading', { name: headingName })
+  // exact: a panel can also render a sub-heading that starts with its name.
+  const heading = page.getByRole('heading', { name: headingName, exact: true })
   const onboarding = page.getByRole('dialog', { name: /Mission Control onboarding/i })
   const skip = onboarding.getByRole('button', { name: 'Skip setup' })
   await expect(heading.or(skip)).toBeVisible({ timeout: 15_000 })
