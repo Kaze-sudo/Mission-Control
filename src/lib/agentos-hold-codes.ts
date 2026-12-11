@@ -36,6 +36,8 @@ export type HoldTarget = 'approvals' | 'command'
 export interface HoldMeta {
   label: string
   explanation: string
+  /** The one step an operator can take next, in plain words. */
+  nextStep: string
   /** Chip styling plus a neutral chip for unknown codes. */
   chip: string
   /** Present only when an operator action can resolve the hold. */
@@ -45,78 +47,91 @@ export interface HoldMeta {
 export const HOLD_META: Record<HoldCode, HoldMeta> = {
   project_paused: {
     label: 'Project paused',
+    nextStep: 'Resume the project in Project Command, then retry the run.',
     explanation: 'The project command state is paused, so no new work is dispatched. Resume the project to continue.',
     chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
     next: { label: 'Resume in Project Command', target: 'command' },
   },
   project_blocked: {
     label: 'Project blocked',
+    nextStep: 'Clear the activation blockers in Project Command, then retry.',
     explanation: 'The project is blocked by activation blockers. Clear them in Project Command before work can run.',
     chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
     next: { label: 'Resolve in Project Command', target: 'command' },
   },
   project_inactive: {
     label: 'Project not activated',
+    nextStep: 'Activate the project in Project Command, then retry.',
     explanation: 'The project is still in a draft or ready state. Activate it so AgentOS may dispatch its missions.',
     chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
     next: { label: 'Activate in Project Command', target: 'command' },
   },
   policy_concurrency: {
     label: 'Concurrency limit',
+    nextStep: 'Wait for a slot to free up, or raise the limit in Project Command.',
     explanation: 'The work is held behind project, platoon or agent concurrency limits. It runs when a slot frees up.',
     chip: 'bg-violet-500/15 text-violet-300 border-violet-500/40',
     next: null,
   },
   approval_required: {
     label: 'Approval required',
+    nextStep: 'Open the Approval Center and approve the current plan.',
     explanation: 'The stored execution plan has cost-bearing missions that need your approval before they can run.',
     chip: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
     next: { label: 'Approve plan', target: 'approvals' },
   },
   approval_stale: {
     label: 'Approval stale',
+    nextStep: 'Refresh the plan preview in the Approval Center, then approve it again.',
     explanation: 'An approval exists but the plan no longer matches it. Refresh the preview and approve the current plan.',
     chip: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
     next: { label: 'Re-approve plan', target: 'approvals' },
   },
   provider_402: {
     label: 'Provider 402 — insufficient balance',
+    nextStep: 'Top up the provider balance, or move the run to a provider that has credit.',
     explanation: 'The provider refused the execution for insufficient balance. Top up the provider or switch the model.',
     chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
     next: null,
   },
   provider_auth: {
     label: 'Provider auth failure',
+    nextStep: 'Replace the provider API key in Settings, then retry the run.',
     explanation: 'The provider rejected the credentials. Fix the provider API key before retrying.',
     chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
     next: null,
   },
   timeout: {
     label: 'Timed out',
+    nextStep: 'Read the last recorded step, then retry with a larger time budget.',
     explanation: 'The execution exceeded its time budget and stopped. Retry once the cause is understood.',
     chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
     next: null,
   },
   host_connection: {
     label: 'Host connection failure',
+    nextStep: 'Start the CLI host or restore the connection, then retry.',
     explanation: 'Mission Control could not reach the CLI host or its session. Check that the host is online.',
     chip: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
     next: null,
   },
   model_unavailable: {
     label: 'Model unavailable',
+    nextStep: 'Pick a model the runtime can reach, then retry.',
     explanation: 'The selected model is not available to this runtime. Pick another model or make it reachable.',
     chip: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
     next: null,
   },
   dispatch_rejected: {
     label: 'Dispatch rejected',
+    nextStep: 'Bind an eligible specialist in the Agent Registry, then retry.',
     explanation: 'No eligible specialist was available at dispatch time. Bind or free a specialist, then retry.',
     chip: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
     next: null,
   },
   queued_dispatch: {
     label: 'Queued for dispatch',
+    nextStep: 'No action needed. The scheduler claims this work on its next tick.',
     explanation: 'The work is approved and waiting for the next scheduler tick to claim it. No action is needed.',
     chip: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
     next: null,
@@ -126,6 +141,7 @@ export const HOLD_META: Record<HoldCode, HoldMeta> = {
 /** Neutral chip + copy for an absent or unknown code. Never a failure claim. */
 export const UNKNOWN_HOLD_META: HoldMeta = {
   label: 'Not classified',
+  nextStep: 'Open the run detail and read the recorded reason.',
   explanation: 'This hold has no recorded classification yet. Open the run detail for the recorded reason.',
   chip: 'bg-secondary/50 text-muted-foreground border-border/60',
   next: null,

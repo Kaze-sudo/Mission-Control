@@ -45,6 +45,15 @@ function seedSchema(db: InstanceType<typeof Database>): void {
       entity_id INTEGER NOT NULL, actor TEXT NOT NULL, description TEXT NOT NULL,
       data TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()), workspace_id INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE agentos_execution_costs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, delegation_id TEXT,
+      workspace_id INTEGER NOT NULL, kind TEXT NOT NULL, amount REAL, currency TEXT,
+      input_tokens INTEGER, output_tokens INTEGER
+    );
+    CREATE TABLE token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, workspace_id INTEGER NOT NULL,
+      session_id TEXT, model TEXT, cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER
+    );
   `)
 }
 
@@ -66,13 +75,14 @@ function insertDelegation(db: InstanceType<typeof Database>, row: {
   error?: string | null
   result?: string | null
   specialist?: string | null
+  session?: string | null
 }): void {
   db.prepare(`
     INSERT INTO agentos_delegations
       (id, task_id, project_id, workspace_id, objective_id, platoon_id, specialist_name,
        routing_agent_name, status, attempt, result_summary, error_message,
-       created_at, updated_at, completed_at)
-    VALUES (?, 42, 1, 1, 7, 'gamut', ?, 'Aegis', ?, ?, ?, ?, ?, ?, ?)
+       native_session_id, created_at, updated_at, completed_at)
+    VALUES (?, 42, 1, 1, 7, 'gamut', ?, 'Aegis', ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     row.id,
     row.specialist ?? 'Forge',
@@ -80,6 +90,7 @@ function insertDelegation(db: InstanceType<typeof Database>, row: {
     row.attempt,
     row.result ?? null,
     row.error ?? null,
+    row.session ?? null,
     row.createdAt,
     row.completedAt ?? row.createdAt,
     row.completedAt ?? null,
@@ -125,8 +136,8 @@ describe('buildTaskRunHistory', () => {
     insertDelegation(db, { id: 'd1b', status: 'failed', attempt: 1, createdAt: 1100, completedAt: 1190, error: 'dispatch failed' })
 
     const attempts = groupDelegationAttempts([
-      { id: 'd1a', task_id: 42, project_id: 1, objective_id: 7, platoon_id: 'gamut', specialist_name: 'Forge', routing_agent_name: 'Aegis', runtime_type: null, status: 'retrying', attempt: 1, result_summary: null, error_message: null, created_at: 1100, updated_at: 1100, completed_at: null },
-      { id: 'd1b', task_id: 42, project_id: 1, objective_id: 7, platoon_id: 'gamut', specialist_name: 'Forge', routing_agent_name: 'Aegis', runtime_type: null, status: 'failed', attempt: 1, result_summary: null, error_message: 'dispatch failed', created_at: 1100, updated_at: 1190, completed_at: 1190 },
+      { id: 'd1a', task_id: 42, project_id: 1, objective_id: 7, platoon_id: 'gamut', specialist_name: 'Forge', routing_agent_name: 'Aegis', runtime_type: null, native_session_id: null, status: 'retrying', attempt: 1, result_summary: null, error_message: null, created_at: 1100, updated_at: 1100, completed_at: null },
+      { id: 'd1b', task_id: 42, project_id: 1, objective_id: 7, platoon_id: 'gamut', specialist_name: 'Forge', routing_agent_name: 'Aegis', runtime_type: null, native_session_id: null, status: 'failed', attempt: 1, result_summary: null, error_message: 'dispatch failed', created_at: 1100, updated_at: 1190, completed_at: 1190 },
     ])
 
     expect(attempts).toHaveLength(1)
@@ -172,6 +183,62 @@ describe('buildTaskRunHistory', () => {
       'Task created',
       'Review approved by Aegis',
     ])
+  })
+
+  it('reports recorded spend per attempt and null where nothing was recorded', () => {
+    insertDelegation(db, { id: 'd1', status: 'failed', attempt: 1, createdAt: 1100, completedAt: 1160, error: 'Connection timed out' })
+    insertDelegation(db, { id: 'd2', status: 'accepted', attempt: 2, createdAt: 1200 })
+    db.prepare(`
+      INSERT INTO agentos_execution_costs
+        (task_id, delegation_id, workspace_id, kind, amount, currency, input_tokens, output_tokens)
+      VALUES (42, 'd2', 1, 'actual', 0.25, 'USD', 1200, 300)
+    `).run()
+    // An estimate is not an actual: it must not be counted.
+    db.prepare(`
+      INSERT INTO agentos_execution_costs
+        (task_id, delegation_id, workspace_id, kind, amount, currency, input_tokens, output_tokens)
+      VALUES (42, 'd2', 1, 'estimated', 9, 'USD', 0, 0)
+    `).run()
+
+    const { attempts } = buildTaskRunHistory({ workspaceId: 1, taskId: 42 })
+
+    // The failed first attempt recorded no usage: null, never 0.
+    expect(attempts[0].cost).toBeNull()
+    expect(attempts[1].cost).toMatchObject({
+      amount: 0.25,
+      currency: 'USD',
+      inputTokens: 1200,
+      outputTokens: 300,
+      source: 'execution_ledger',
+      partial: false,
+    })
+  })
+
+  it('counts token usage only under the attempt that recorded the session', () => {
+    insertDelegation(db, { id: 'd1', status: 'failed', attempt: 1, createdAt: 1100, session: 'ses-a' })
+    insertDelegation(db, { id: 'd2', status: 'accepted', attempt: 2, createdAt: 1200, session: 'ses-b' })
+    db.prepare(`INSERT INTO token_usage (task_id, workspace_id, session_id, model, cost_usd, input_tokens, output_tokens)
+      VALUES (42, 1, 'ses-a', 'm', 0.5, 100, 50)`).run()
+    db.prepare(`INSERT INTO token_usage (task_id, workspace_id, session_id, model, cost_usd, input_tokens, output_tokens)
+      VALUES (42, 1, 'ses-b', 'm', 0.75, 200, 60)`).run()
+
+    const { attempts } = buildTaskRunHistory({ workspaceId: 1, taskId: 42 })
+
+    expect(attempts[0].cost).toMatchObject({ amount: 0.5, source: 'token_usage', currency: 'USD' })
+    expect(attempts[1].cost).toMatchObject({ amount: 0.75, source: 'token_usage' })
+    expect(attempts[0].cost?.inputTokens).toBe(100)
+    expect(attempts[1].cost?.outputTokens).toBe(60)
+  })
+
+  it('does not count a cost row from another workspace', () => {
+    insertDelegation(db, { id: 'd1', status: 'failed', attempt: 1, createdAt: 1100 })
+    db.prepare(`INSERT INTO agentos_execution_costs
+      (task_id, delegation_id, workspace_id, kind, amount, currency, input_tokens, output_tokens)
+      VALUES (42, 'd1', 2, 'actual', 4, 'USD', 10, 10)`).run()
+
+    const { attempts } = buildTaskRunHistory({ workspaceId: 1, taskId: 42 })
+
+    expect(attempts[0].cost).toBeNull()
   })
 
   it('emits no timeline steps when nothing was recorded beyond the task row', () => {

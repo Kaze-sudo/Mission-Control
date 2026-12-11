@@ -8,6 +8,7 @@ import { useRunEventPulse } from '@/lib/use-run-events'
 import { objectiveCommandHref } from '@/lib/project-link'
 import { agentRegistryHref } from '@/lib/agent-link'
 import { holdCodeFromErrorMessage, holdMeta } from '@/lib/agentos-hold-codes'
+import { describeAttemptCost, type AttemptCost } from '@/lib/attempt-cost'
 import { useMissionControl } from '@/store'
 
 /**
@@ -89,6 +90,7 @@ interface AttemptRow {
   routingAgentName: string | null
   specialistName: string | null
   ecosystem: string | null
+  cost?: AttemptCost | null
 }
 
 interface ReviewsResponse {
@@ -386,6 +388,7 @@ function ReviewCard({ item, busy, onApprove, onReject }: {
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
           <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${hold.chip}`}>{hold.label}</span>
           <span className="text-muted-foreground">{hold.explanation}</span>
+          <span className="w-full text-[10px] text-foreground/70">Next: {hold.nextStep}</span>
         </div>
       )}
 
@@ -430,6 +433,17 @@ function AttemptHistory({ taskId }: { taskId: number }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // While the history is open, a new attempt must appear without a manual
+  // toggle. A failed silent refresh keeps the shown history; the next event or
+  // toggle retries, so a transient read never replaces real rows with an error.
+  const refresh = useCallback(() => {
+    if (attempts === null) return
+    void apiFetch<{ detail?: { attempts?: AttemptRow[] } }>(`/api/agentos/runs?task_id=${taskId}`)
+      .then(data => setAttempts(data.detail?.attempts || []))
+      .catch(() => undefined)
+  }, [attempts, taskId])
+  useRunEventPulse(refresh)
+
   const toggle = async () => {
     if (attempts) {
       setAttempts(null)
@@ -453,13 +467,14 @@ function AttemptHistory({ taskId }: { taskId: number }) {
         type="button"
         onClick={() => void toggle()}
         disabled={busy}
+        aria-expanded={attempts !== null}
         className="text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
       >
         {busy ? 'Loading attempts…' : attempts ? 'Hide attempt history' : 'Attempt history'}
       </button>
-      {error && <div className="mt-1 text-[11px] text-red-400">{error}</div>}
+      {error && <div role="alert" className="mt-1 text-[11px] text-red-400">{error}</div>}
       {attempts && (
-        <ol className="mt-1.5 space-y-1">
+        <ol role="status" aria-live="polite" className="mt-1.5 space-y-1">
           {attempts.length === 0 && <li className="text-[11px] text-muted-foreground">No attempt recorded for this task yet.</li>}
           {[...attempts].reverse().map(attempt => (
             <li
@@ -473,6 +488,7 @@ function AttemptHistory({ taskId }: { taskId: number }) {
                 <span className="text-muted-foreground">{attempt.specialistName || attempt.routingAgentName || 'unassigned'}</span>
                 <span className="ml-auto text-muted-foreground">
                   {fmtEpoch(attempt.startedAt)} → {attempt.completedAt ? fmtEpoch(attempt.completedAt) : '—'} · {fmtDuration(attempt.durationSeconds)}
+                  {describeAttemptCost(attempt.cost) ? ` · ${describeAttemptCost(attempt.cost)}` : ''}
                 </span>
               </div>
               {attempt.errorMessage && <div className="mt-0.5 text-red-400/90">{attempt.errorMessage}</div>}

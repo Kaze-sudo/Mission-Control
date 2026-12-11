@@ -328,6 +328,7 @@ export function AgentOSOverviewPanel() {
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             <span className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${hold.chip}`}>{hold.label}</span>
                             <span className="text-[10px] text-muted-foreground">{hold.explanation}</span>
+                            <span className="w-full text-[10px] text-foreground/70">Next: {hold.nextStep}</span>
                           </div>
                         )}
                         {item.projectName && <div className="mt-0.5 text-[10px] text-muted-foreground">{item.projectName}{item.taskId ? ` · task #${item.taskId}` : ''}{canLink ? ' · open in Project Command →' : ''}</div>}

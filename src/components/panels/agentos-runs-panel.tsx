@@ -9,6 +9,7 @@ import { agentRegistryHref } from '@/lib/agent-link'
 import { useRunEventPulse } from '@/lib/use-run-events'
 import { parseProjectQueryParam } from '@/lib/project-link'
 import { holdMeta } from '@/lib/agentos-hold-codes'
+import { describeAttemptCost, type AttemptCost } from '@/lib/attempt-cost'
 import { useMissionControl } from '@/store'
 
 type RunState =
@@ -68,6 +69,7 @@ interface RunAttempt {
   routingAgentName: string | null
   specialistName: string | null
   ecosystem: string | null
+  cost?: AttemptCost | null
 }
 
 interface RunTimelineEntry {
@@ -218,6 +220,16 @@ export function AgentOSRunsPanel() {
       break
     }
   }, [expanded, runs, details, detailBusy, loadDetail])
+
+  // Live history: an expanded row must not keep a snapshot while the run it
+  // describes moves. Backend reads stay the authority (SSE has no replay), and
+  // the pulse also fires on a reconnect for the same reason.
+  const refreshExpandedDetails = useCallback(() => {
+    for (const run of runs) {
+      if (expanded.has(run.id)) void loadDetail(run.taskId)
+    }
+  }, [runs, expanded, loadDetail])
+  useRunEventPulse(refreshExpandedDetails)
 
   const loadProjects = useCallback(async () => {
     try {
@@ -525,6 +537,7 @@ export function AgentOSRunsPanel() {
                             </div>
                             <Field label="Why held / queued" value={run.holdReason} />
                             <p className="mt-1 text-[10px] text-muted-foreground">{holdMeta(run.holdCode).explanation}</p>
+                            <p className="mt-0.5 text-[10px] text-foreground/70">Next: {holdMeta(run.holdCode).nextStep}</p>
                           </div>
                         )}
                       </div>
@@ -646,7 +659,7 @@ function ExecutionHistory({ detail, busy, error, onRetry }: {
   }
   if (error && !detail) {
     return (
-      <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
+      <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
         {error}{' '}
         <button type="button" onClick={onRetry} className="underline">Retry</button>
       </div>
@@ -657,7 +670,11 @@ function ExecutionHistory({ detail, busy, error, onRetry }: {
   return (
     <div className="space-y-3">
       <div>
-        <div className="mb-1.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-1.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground"
+        >
           Attempt history ({detail.attempts.length})
         </div>
         {detail.attempts.length === 0 ? (
@@ -681,6 +698,7 @@ function ExecutionHistory({ detail, busy, error, onRetry }: {
                   </span>
                   <span className="ml-auto text-muted-foreground">
                     {fmtEpoch(attempt.startedAt)} → {attempt.completedAt ? fmtEpoch(attempt.completedAt) : '—'} · {fmtDuration(attempt.durationSeconds)}
+                    {describeAttemptCost(attempt.cost) ? ` · ${describeAttemptCost(attempt.cost)}` : ''}
                   </span>
                 </div>
                 {attempt.errorMessage && (

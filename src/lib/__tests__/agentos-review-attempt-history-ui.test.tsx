@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AgentOSReviewsPanel } from '@/components/panels/agentos-reviews-panel'
 
@@ -7,7 +7,11 @@ const api = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api-client', () => ({ apiFetch: api, ApiError: class extends Error {} }))
 vi.mock('@/store', () => ({ useMissionControl: () => ({ currentUser: { username: 'operator' } }) }))
 vi.mock('@/lib/use-smart-poll', () => ({ useSmartPoll: (load: () => void) => useEffect(() => { load() }, [load]) }))
-vi.mock('@/lib/use-run-events', () => ({ useRunEventPulse: () => {} }))
+// Record every pulse subscriber so a test can fire a run event by hand.
+const pulses = vi.hoisted(() => ({ callbacks: [] as Array<() => void> }))
+vi.mock('@/lib/use-run-events', () => ({
+  useRunEventPulse: (callback: () => void) => { pulses.callbacks.push(callback) },
+}))
 afterEach(cleanup)
 
 const attempt = (n: number, overrides: Record<string, unknown> = {}) => ({
@@ -94,4 +98,26 @@ it('shows the load failure instead of an empty history', async () => {
 
   expect(await screen.findByText('Failed to load execution history')).toBeInTheDocument()
   expect(screen.queryByText('No attempt recorded for this task yet.')).not.toBeInTheDocument()
+})
+
+it('refreshes an open attempt history when a run event arrives', async () => {
+  renderPanel({
+    task: { id: 1, title: 'Review example', status: 'review' },
+    attempts: [attempt(1)],
+    timeline: [],
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Attempt history' }))
+  expect(await screen.findByText('attempt 1')).toBeInTheDocument()
+
+  const callsBefore = api.mock.calls.filter(([url]) => String(url).includes('task_id=')).length
+  // The card subscribes to the shared run pulse; fire it as the SSE hook would.
+  for (const callback of pulses.callbacks) callback()
+
+  await waitFor(() => {
+    const callsAfter = api.mock.calls.filter(([url]) => String(url).includes('task_id=')).length
+    expect(callsAfter).toBeGreaterThan(callsBefore)
+  })
+  // A refresh never replaces the shown history with a spinner or an error.
+  expect(screen.getByText('attempt 1')).toBeInTheDocument()
 })

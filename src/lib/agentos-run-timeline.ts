@@ -18,6 +18,7 @@
  */
 import { getDatabase } from './db'
 import { classifyRunError } from './agentos-runs'
+import { aggregateAttemptCost, type AttemptCost, type AttemptCostRow } from './attempt-cost'
 
 export type RunTimelineKind = 'task' | 'delegation' | 'review' | 'activity'
 
@@ -46,6 +47,8 @@ export interface RunAttempt {
   routingAgentName: string | null
   specialistName: string | null
   ecosystem: string | null
+  /** Recorded spend for this attempt, or null when no usage was recorded. */
+  cost: AttemptCost | null
 }
 
 export interface TaskRunHistory {
@@ -76,6 +79,7 @@ interface DelegationRow {
   specialist_name: string | null
   routing_agent_name: string | null
   runtime_type: string | null
+  native_session_id: string | null
   status: string
   attempt: number | null
   result_summary: string | null
@@ -95,7 +99,10 @@ function attemptNumber(row: DelegationRow, fallback: number): number {
 }
 
 /** Group delegation rows into ordered per-attempt history. */
-export function groupDelegationAttempts(rows: DelegationRow[]): RunAttempt[] {
+export function groupDelegationAttempts(
+  rows: DelegationRow[],
+  costByDelegation: Map<string, AttemptCost> = new Map(),
+): RunAttempt[] {
   const groups = new Map<number, DelegationRow[]>()
   rows.forEach((row, index) => {
     const attempt = attemptNumber(row, index + 1)
@@ -131,6 +138,11 @@ export function groupDelegationAttempts(rows: DelegationRow[]): RunAttempt[] {
       routingAgentName: representative.routing_agent_name ?? null,
       specialistName: representative.specialist_name ?? null,
       ecosystem: representative.platoon_id ?? representative.runtime_type ?? null,
+      // A merged bucket has several rows; take the newest recorded cost.
+      cost: bucket.reduceRight<AttemptCost | null>(
+        (found, row) => found ?? costByDelegation.get(row.id) ?? null,
+        null,
+      ),
     }
   })
 }
@@ -185,8 +197,8 @@ export function buildTaskRunHistory(input: {
 
   const delegations = db.prepare(`
     SELECT id, task_id, project_id, objective_id, platoon_id, specialist_name,
-           routing_agent_name, runtime_type, status, attempt, result_summary,
-           error_message, created_at, updated_at, completed_at
+           routing_agent_name, runtime_type, native_session_id, status, attempt,
+           result_summary, error_message, created_at, updated_at, completed_at
     FROM agentos_delegations
     WHERE task_id = ? AND workspace_id = ?
     ORDER BY attempt ASC, created_at ASC, rowid ASC
@@ -217,6 +229,46 @@ export function buildTaskRunHistory(input: {
     description: string
     created_at: number | null
   }>
+
+  // Recorded spend per attempt. Ledger rows are attempt-bound; token rows are
+  // session-bound, so they count under the delegation that recorded the session.
+  const ledgerCostRows = db.prepare(`
+    SELECT delegation_id, amount, currency, input_tokens, output_tokens
+    FROM agentos_execution_costs
+    WHERE task_id = ? AND workspace_id = ? AND kind = 'actual'
+  `).all(input.taskId, input.workspaceId) as Array<AttemptCostRow & { delegation_id: string | null }>
+
+  const ledgerRowsByDelegation = new Map<string, AttemptCostRow[]>()
+  for (const row of ledgerCostRows) {
+    if (!row.delegation_id) continue
+    const bucket = ledgerRowsByDelegation.get(row.delegation_id)
+    if (bucket) bucket.push(row)
+    else ledgerRowsByDelegation.set(row.delegation_id, [row])
+  }
+
+  const tokenRows = db.prepare(`
+    SELECT session_id, cost_usd AS amount, 'USD' AS currency, input_tokens, output_tokens
+    FROM token_usage
+    WHERE task_id = ? AND workspace_id = ?
+  `).all(input.taskId, input.workspaceId) as Array<AttemptCostRow & { session_id: string }>
+
+  const tokenRowsBySession = new Map<string, AttemptCostRow[]>()
+  for (const row of tokenRows) {
+    if (!row.session_id) continue
+    const bucket = tokenRowsBySession.get(row.session_id)
+    if (bucket) bucket.push(row)
+    else tokenRowsBySession.set(row.session_id, [row])
+  }
+
+  const costByDelegation = new Map<string, AttemptCost>()
+  for (const [delegationId, rows] of ledgerRowsByDelegation) {
+    costByDelegation.set(delegationId, aggregateAttemptCost(rows, 'execution_ledger'))
+  }
+  for (const delegation of delegations) {
+    if (costByDelegation.has(delegation.id)) continue
+    const rows = delegation.native_session_id ? tokenRowsBySession.get(delegation.native_session_id) : undefined
+    if (rows && rows.length > 0) costByDelegation.set(delegation.id, aggregateAttemptCost(rows, 'token_usage'))
+  }
 
   const entries: RunTimelineEntry[] = []
 
@@ -294,7 +346,7 @@ export function buildTaskRunHistory(input: {
       createdAt: taskRow.created_at ?? null,
       updatedAt: taskRow.updated_at ?? null,
     },
-    attempts: groupDelegationAttempts(delegations),
+    attempts: groupDelegationAttempts(delegations, costByDelegation),
     timeline: entries,
   }
 }

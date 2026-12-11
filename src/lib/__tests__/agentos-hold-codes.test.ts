@@ -17,7 +17,12 @@ describe('AgentOS hold vocabulary', () => {
       expect(meta.label.length).toBeGreaterThan(0)
       expect(meta.explanation.length).toBeGreaterThan(0)
       expect(meta.chip.length).toBeGreaterThan(0)
+      // Every code states one concrete next step, even when no panel can
+      // resolve it. "What is wrong" without "what to do" is not an answer.
+      expect(meta.nextStep, `missing nextStep for ${code}`).toMatch(/[A-Za-z]/)
+      expect(meta.nextStep.length, `nextStep for ${code} is too short`).toBeGreaterThan(15)
     }
+    expect(UNKNOWN_HOLD_META.nextStep.length).toBeGreaterThan(15)
     expect(Object.keys(HOLD_META).sort()).toEqual([...HOLD_CODES].sort())
   })
 
