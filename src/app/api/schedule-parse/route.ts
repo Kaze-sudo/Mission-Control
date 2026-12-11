@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireRole } from '@/lib/auth'
 import { parseNaturalSchedule } from '@/lib/schedule-parser'
 
 /**
@@ -6,6 +7,9 @@ import { parseNaturalSchedule } from '@/lib/schedule-parser'
  * Returns { cronExpr, humanReadable } or { error }
  */
 export async function GET(request: NextRequest) {
+  const auth = requireRole(request, 'viewer')
+  if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+
   const input = request.nextUrl.searchParams.get('input')
   if (!input) {
     return NextResponse.json({ error: 'Missing input parameter' }, { status: 400 })
